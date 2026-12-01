@@ -122,14 +122,17 @@ datos completos. En un servidor con InnoDB por defecto sólo se pierden los
 `CHECK`. Sin claves foráneas la base acepta, por ejemplo, un pago de un
 alumno que no existe.
 
-Para saber si una base lo necesita (en phpMyAdmin, con la base abierta):
+Para saber si una base lo necesita, en phpMyAdmin, poniendo el nombre de
+la base. Con `DATABASE()` todo da 0: al nombrar `information_schema`,
+phpMyAdmin cambia a esa base (como se explica en la 094).
 
 ```sql
 SELECT ENGINE, COUNT(*) FROM information_schema.TABLES
- WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' GROUP BY ENGINE;
-SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE();
-SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
- WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'CHECK';
+ WHERE TABLE_SCHEMA = 'NOMBRE_DE_LA_BASE' AND TABLE_TYPE = 'BASE TABLE' GROUP BY ENGINE;
+SELECT COUNT(*) AS claves_foraneas FROM information_schema.REFERENTIAL_CONSTRAINTS
+ WHERE CONSTRAINT_SCHEMA = 'NOMBRE_DE_LA_BASE';
+SELECT COUNT(*) AS checks FROM information_schema.TABLE_CONSTRAINTS
+ WHERE CONSTRAINT_SCHEMA = 'NOMBRE_DE_LA_BASE' AND CONSTRAINT_TYPE = 'CHECK';
 ```
 
 Sana: todo InnoDB, 95 claves (94 antes de la 096) y 22 `CHECK`.
@@ -147,12 +150,37 @@ volver a ejecutar.
 `aplicar_migracion.sh` sólo trabaja sobre v1 sin migrar. Las migraciones
 comunes nuevas (`ds_core/database/0NN_*.sql`, todas repetibles) se ejecutan
 una a una en phpMyAdmin, con la base de la escuela abierta, en orden de
-número. Producción, 2026-11-27: faltaban **093** (Insights › Ingresos del
+número.
+
+El phpMyAdmin del hosting (MySQL 8.0.37, 2026-11-27) ejecuta el lote
+entero con `information_schema` como base activa si alguna sentencia la
+nombra: ahí `DATABASE()` devuelve `information_schema` aunque se haya
+abierto la escuela, y la 094 y la 096 no aplicaban nada. Desde entonces
+(092, 094, 096, 105, 106 y la reparación) usan la única base DigiSports visible; como
+la cuenta del hosting ve las bases de todas las escuelas, se detienen con
+`DETENIDO_escriba_USE_nombre_de_la_base_en_la_primera_linea`. Entonces se
+agrega como primera línea, por ejemplo:
+
+```sql
+USE digitech_senderocampeones;
+```
+
+Producción, 2026-11-27: faltaban **093** (Insights › Ingresos del
 mes), **094** (bloque y banco de los egresos) y **096** (código interno para
 una sede «PERSONALIZADO»; Sendero no tiene ninguna, sólo añade columnas).
 Orden: 093, 094 y 096. `reparar_restauracion_phpmyadmin.sql` sólo si las
 consultas de arriba muestran algo distinto de una base sana; sobre una base
 sana no hace nada.
+
+Después, **105** (mes de cada pago de honorarios) y **106** (asistencia por
+sesión), en ese orden y **antes** de subir el código que las usa (Honorarios
+y Asistencia leen sus columnas). La 106 termina con `marcas_antes` y
+`marcas_despues`: deben ser iguales. Probadas el 2026-12-01 sobre copias de
+tres bases (primera vez y repetidas): sin errores y sin perder marcas.
+
+Si una migración se corta con `ERROR 1615 … needs to be re-prepared`, se
+vuelve a ejecutar: es la caché de definiciones de MySQL, que se vacía en un
+servidor con muchas bases; todas son repetibles y siguen donde quedaron.
 
 ## Archivos fuera de la base
 
@@ -175,6 +203,10 @@ Marca de Core (`ds_core/assets/img/marca/`): `organizacion_sendero.png`
 **La firma electrónica:** la clave está cifrada en la base con la llave de
 `.cryptokey.php`. Hay que copiar la de **producción**: con la de desarrollo la
 firma queda `SIN_CLAVE` (ocurre igual en v1 local con esta misma base).
+Las instalaciones nuevas guardan la llave en `.cryptokey` (sin `.php`); el
+sistema lee las dos. `storage/certificados/.htaccess` viene en el repositorio
+y debe subirse con él: el código ya no lo escribe (Imunify360 lo tomaba por
+malware) y sin él no deja cargar la firma.
 
 ## Comprobación del ensayo 2026-11-04
 

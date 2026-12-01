@@ -32,9 +32,16 @@
 -- cotejamiento en todas las vistas (#1267 Illegal mix of collations).
 -- =====================================================================
 SET NAMES utf8mb4;
+-- Si el phpMyAdmin del hosting deja information_schema como base activa
+-- (ver la 094), se usa la unica base DigiSports visible; si hay varias,
+-- escribir «USE nombre_de_la_base;» como primera linea.
 SET @db := DATABASE();
-SET @sql := IF(@db IS NULL OR @db = 'information_schema',
-    'SELECT * FROM `DETENIDO_abra_primero_la_base_de_la_escuela`',
+SET @db := IF(@db IS NULL OR @db = 'information_schema',
+    (SELECT IF(COUNT(DISTINCT TABLE_SCHEMA) = 1, MIN(TABLE_SCHEMA), NULL)
+       FROM information_schema.TABLES WHERE TABLE_NAME = 'seguridad_rol_modulo'),
+    @db);
+SET @sql := IF(@db IS NULL,
+    'SELECT * FROM `DETENIDO_escriba_USE_nombre_de_la_base_en_la_primera_linea`',
     IF((SELECT COUNT(*) FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA = BINARY @db AND TABLE_NAME = 'cumple_plantilla') = 0,
        'SELECT * FROM `DETENIDO_no_es_una_base_DigiSports_migrada`', 'DO 0'));
 PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;

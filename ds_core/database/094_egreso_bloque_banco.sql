@@ -49,9 +49,19 @@
 SET NAMES utf8mb4;
 
 -- La base de la escuela, antes de nombrar information_schema.
+-- El phpMyAdmin del hosting (2026-11-27, MySQL 8.0.37) ejecuta el lote
+-- ENTERO con information_schema como base activa si alguna sentencia la
+-- nombra: DATABASE() ya no es la escuela aunque se haya abierto. Entonces
+-- se usa la unica base DigiSports visible (la que tiene
+-- seguridad_rol_modulo); si hay varias, se detiene y pide escribir
+-- «USE nombre_de_la_base;» como primera linea del script.
 SET @db := DATABASE();
-SET @sql := IF(@db IS NULL OR @db = 'information_schema',
-    'SELECT * FROM abra_primero_la_base_de_la_escuela',
+SET @db := IF(@db IS NULL OR @db = 'information_schema',
+    (SELECT IF(COUNT(DISTINCT TABLE_SCHEMA) = 1, MIN(TABLE_SCHEMA), NULL)
+       FROM information_schema.TABLES WHERE TABLE_NAME = 'seguridad_rol_modulo'),
+    @db);
+SET @sql := IF(@db IS NULL,
+    'SELECT * FROM `DETENIDO_escriba_USE_nombre_de_la_base_en_la_primera_linea`',
     'DO 0');
 PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
