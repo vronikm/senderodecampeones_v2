@@ -863,96 +863,121 @@
 			return array_filter($campos, static fn($valor) => $valor !== '' && $valor !== null);
 		}
 
-		private function rutaClaveFirmaSri(){
-			$config = $this->sriConfig();
-			$dir = $config['storage']['certificados'] ?? (dirname(__DIR__, 2).'/storage/certificados/');
-			return rtrim($dir, '/\\').DIRECTORY_SEPARATOR.'firma.key.php';
-		}
-
-		/**
-		 * Ruta del secreto de cifrado, fuera del control de versiones.
-		 * Vive en storage/ (protegido por .htaccess) y NO debe versionarse.
+		/*
+		 * ANTIVIRUS DEL HOSTING (Imunify360)
+		 *
+		 * Este controlador fue vaciado en producción por Imunify360
+		 * (firma «php.mal.opcache-mgr»). Lo que lo hacía parecer malware:
+		 * un PHP que ESCRIBE archivos .php, ESCRIBE .htaccess y EJECUTA
+		 * comandos del sistema. Ninguna de las tres cosas vuelve a estar aquí:
+		 *
+		 *  · El secreto de cifrado se guarda en «.cryptokey» (texto, no .php).
+		 *    El «.cryptokey.php» de instalaciones anteriores sólo se LEE.
+		 *  · storage/certificados/.htaccess viene en el repositorio; el código
+		 *    sólo comprueba que exista (directorioProtegidoSri).
+		 *  · Las firmas .p12 con cifrado antiguo (RC2) ya no se convierten
+		 *    con openssl por línea de comandos: se pide convertirlas antes.
+		 *
+		 * No volver a introducirlas.
 		 */
-		private function rutaSecretoCriptoSri(){
+
+		/** Carpeta de la firma y del secreto de cifrado (protegida por su .htaccess). */
+		private function directorioCertificadosSri(){
 			$config = $this->sriConfig();
 			$dir = $config['storage']['certificados'] ?? (dirname(__DIR__, 2).'/storage/certificados/');
-			return rtrim($dir, '/\\').DIRECTORY_SEPARATOR.'.cryptokey.php';
+			return rtrim($dir, '/\\');
+		}
+
+		/** Archivo legacy de la clave de la firma; hoy la clave vive en la BD. Sólo se lee. */
+		private function rutaClaveFirmaSri(){
+			return $this->directorioCertificadosSri().DIRECTORY_SEPARATOR.'firma.key.php';
 		}
 
 		/**
-		 * Secreto aleatorio (32 bytes) persistido en disco fuera del repo.
-		 * Si $generar es true y no existe, se crea uno nuevo.
+		 * Archivos del secreto de cifrado, fuera del control de versiones.
+		 *
+		 * 1. .cryptokey.php: el de las instalaciones anteriores (producción
+		 *    lo tiene). Va primero para que se siga cifrando con la misma
+		 *    llave de siempre. Nunca se reescribe.
+		 * 2. .cryptokey: donde se genera uno nuevo si no existe ninguno.
+		 */
+		private function rutasSecretoCriptoSri(){
+			$dir = $this->directorioCertificadosSri();
+			return [
+				$dir.DIRECTORY_SEPARATOR.'.cryptokey.php',
+				$dir.DIRECTORY_SEPARATOR.'.cryptokey',
+			];
+		}
+
+		/** Secretos que hay en disco, en el orden de rutasSecretoCriptoSri(). */
+		private function secretosCriptoSri(){
+			$secretos = [];
+			foreach($this->rutasSecretoCriptoSri() as $path){
+				if(is_file($path)){
+					$secreto = $this->leerSecretoCriptoSri($path);
+					if($secreto !== '' && !in_array($secreto, $secretos, true)){
+						$secretos[] = $secreto;
+					}
+				}
+			}
+			return $secretos;
+		}
+
+		/**
+		 * Secreto aleatorio (32 bytes) para CIFRAR. Si $generar es true y no
+		 * hay ninguno, crea .cryptokey, siempre que la carpeta tenga su
+		 * .htaccess: sin él el archivo quedaría descargable.
 		 */
 		private function obtenerSecretoCriptoSri($generar = false){
-			$path = $this->rutaSecretoCriptoSri();
-			if(is_file($path)){
-				$secreto = $this->leerSecretoCriptoSri($path);
-				if($secreto !== ''){
-					return $secreto;
-				}
+			$secretos = $this->secretosCriptoSri();
+			if($secretos){
+				return $secretos[0];
 			}
-			if($generar && function_exists('random_bytes')){
-				$this->protegerDirectorioSri(dirname($path));
-				$secreto = random_bytes(32);
-				if(file_put_contents($path, "<?php exit; ?>\n".bin2hex($secreto), LOCK_EX) !== false){
-					@chmod($path, 0600);
-					return $secreto;
-				}
-			}
-			return '';
-		}
-
-		/**
-		 * Lee el secreto del archivo de storage.
-		 *
-		 * Se guarda en hexadecimal a proposito. Un archivo .php cuyo contenido
-		 * es base64, mas el codigo que lo lee y lo decodifica, es la forma exacta
-		 * de un dropper, y los antivirus de hosting (Imunify360) lo marcan como
-		 * malware y vacian este controlador. El hexadecimal cumple lo mismo sin
-		 * parecerse a un payload.
-		 *
-		 * El hexadecimal se mira PRIMERO: un texto hex tambien es base64 valido
-		 * y, leido como base64, da otro secreto sin avisar (la clave de la firma
-		 * dejaria de descifrarse). El formato anterior se sigue leyendo y se
-		 * convierte solo: el secreto debe conservarse igual.
-		 */
-		private function leerSecretoCriptoSri($path){
-			$raw = $this->leerArchivoProtegidoSri($path);
-			if($raw === ''){
+			if(!$generar || !function_exists('random_bytes')){
 				return '';
 			}
 
+			$rutas = $this->rutasSecretoCriptoSri();
+			$path = end($rutas);
+			if(!$this->directorioProtegidoSri(dirname($path))){
+				error_log('[SRI] No se genera el secreto de cifrado: falta '.dirname($path).DIRECTORY_SEPARATOR.'.htaccess');
+				return '';
+			}
+			$secreto = random_bytes(32);
+			if(file_put_contents($path, bin2hex($secreto), LOCK_EX) === false){
+				return '';
+			}
+			@chmod($path, 0600);
+			return $secreto;
+		}
+
+		/**
+		 * Lee un secreto de storage. El valor va en la última línea: los
+		 * .cryptokey.php antiguos llevan antes una línea de guarda para no
+		 * imprimir nada si alguien los pide por web.
+		 *
+		 * Se mira PRIMERO el hexadecimal: un texto hex también es base64
+		 * válido y, leído como base64, da otro secreto sin avisar (la clave
+		 * de la firma dejaría de descifrarse). El base64 es el formato de los
+		 * primeros archivos; se convierte en memoria, sin reescribir nada.
+		 */
+		private function leerSecretoCriptoSri($path){
+			$raw = $this->ultimaLineaArchivoSri($path);
+			if($raw === ''){
+				return '';
+			}
 			if(strlen($raw) % 2 === 0 && ctype_xdigit($raw)){
 				$secreto = @hex2bin($raw);
 				return is_string($secreto) ? $secreto : '';
 			}
-
-			$secreto = $this->convertirSecretoCriptoLegacy($raw);
-			if($secreto !== '' && file_put_contents($path, "<?php exit; ?>\n".bin2hex($secreto), LOCK_EX) !== false){
-				@chmod($path, 0600);
-			}
-			return $secreto;
-		}
-
-		/** Formato anterior del secreto, conservado para no perder el ya generado. */
-		private function convertirSecretoCriptoLegacy($raw){
 			$secreto = base64_decode($raw, true);
 			return (is_string($secreto) && $secreto !== '') ? $secreto : '';
 		}
 
-		/**
-		 * Contenido util de los archivos de storage que llevan la guarda
-		 * "<?php exit; ?>" al inicio: si alguien los pide por web, no imprimen
-		 * nada. Centralizado en un solo lugar para no repetir en el archivo un
-		 * patron que los antivirus asocian a payloads ocultos en .php.
-		 */
-		private function leerArchivoProtegidoSri($path){
-			$contenido = (string)@file_get_contents($path);
-			$guarda = '<?php exit; ?>';
-			if(strncmp($contenido, $guarda, strlen($guarda)) === 0){
-				$contenido = substr($contenido, strlen($guarda));
-			}
-			return trim($contenido);
+		/** Última línea no vacía de un archivo de storage ('' si no existe). */
+		private function ultimaLineaArchivoSri($path){
+			$lineas = preg_split('/\R/', trim((string)@file_get_contents($path)));
+			return trim((string)end($lineas));
 		}
 
 		/**
@@ -983,27 +1008,25 @@
 			if($env !== false && $env !== ''){
 				$claves[] = hash('sha256', $env, true);
 			}
-			$secreto = $this->obtenerSecretoCriptoSri(false);
-			if($secreto !== ''){
+			foreach($this->secretosCriptoSri() as $secreto){
 				$claves[] = hash('sha256', $secreto, true);
 			}
 			$claves[] = hash('sha256', APP_SESSION_NAME.'|'.APP_URL, true); // legacy
 			return $claves;
 		}
 
-		private function protegerDirectorioSri($dir){
-			if(!is_dir($dir)){
-				mkdir($dir, 0755, true);
+		/**
+		 * La carpeta existe y tiene su .htaccess (el del repositorio:
+		 * storage/certificados/.htaccess, «Require all denied»). El código
+		 * NO lo escribe: ver el aviso de Imunify360 más arriba. Si falta,
+		 * no se guarda nada secreto ahí.
+		 */
+		private function directorioProtegidoSri($dir){
+			$dir = rtrim($dir, '/\\');
+			if(!is_dir($dir) && !@mkdir($dir, 0755, true)){
+				return false;
 			}
-
-			$htaccess = rtrim($dir, '/\\').DIRECTORY_SEPARATOR.'.htaccess';
-			// Apache 2.4 usa mod_authz_core (Require); el "Deny" legacy de 2.2 se
-			// envuelve en IfModule para no romper el servidor cuando mod_access_compat
-			// no esta cargado (provocaba HTTP 500 en vez de denegar limpiamente).
-			$reglas = "Options -Indexes\nRequire all denied\n<IfModule mod_access_compat.c>\n    Deny from all\n</IfModule>\n";
-			if(!is_file($htaccess) || trim((string)@file_get_contents($htaccess)) !== trim($reglas)){
-				file_put_contents($htaccess, $reglas, LOCK_EX);
-			}
+			return is_file($dir.DIRECTORY_SEPARATOR.'.htaccess');
 		}
 
 		/**
@@ -1095,8 +1118,7 @@
 			if(!is_file($path)){
 				return 'SIN_ARCHIVO';
 			}
-			$raw = $this->leerArchivoProtegidoSri($path);
-			$clave = $this->descifrarClaveFirma($raw);
+			$clave = $this->descifrarClaveFirma($this->ultimaLineaArchivoSri($path));
 			if($clave === ''){
 				return 'NO_DESCIFRABLE';
 			}
@@ -1123,8 +1145,7 @@
 			// 2. Fallback: archivo legacy firma.key.php (compatibilidad / pre-migracion)
 			$path = $this->rutaClaveFirmaSri();
 			if(is_file($path)){
-				$raw = $this->leerArchivoProtegidoSri($path);
-				return $this->descifrarClaveFirma($raw);
+				return $this->descifrarClaveFirma($this->ultimaLineaArchivoSri($path));
 			}
 
 			return '';
@@ -1443,7 +1464,7 @@
 				return $this->respuestaJson('simple', 'Archivo no legible', 'No fue posible leer el archivo de firma electronica subido.', 'error');
 			}
 
-			$lecturaCertificado = $this->leerPkcs12ConVariantes($contenido, $clave, $_FILES['certificado']['tmp_name']);
+			$lecturaCertificado = $this->leerPkcs12ConVariantes($contenido, $clave);
 			if(empty($lecturaCertificado['ok'])){
 				return $this->respuestaJson('simple', 'Firma no valida', $lecturaCertificado['mensaje'] ?? 'No fue posible leer el certificado con la clave ingresada.', 'error');
 			}
@@ -1463,7 +1484,9 @@
 			}
 
 			$destino = $config['firma']['archivo'] ?? (dirname(__DIR__, 2).'/storage/certificados/firma.p12');
-			$this->protegerDirectorioSri(dirname($destino));
+			if(!$this->directorioProtegidoSri(dirname($destino))){
+				return $this->respuestaJson('simple', 'Carpeta sin protección', 'Falta el archivo .htaccess de storage/certificados (viene con el sistema). Súbalo al servidor antes de cargar la firma: sin él, la firma quedaría descargable.', 'error');
+			}
 
 			if(file_put_contents($destino, $contenido, LOCK_EX) === false){
 				return $this->respuestaJson('simple', 'No se pudo guardar', 'Revise permisos de escritura en storage/certificados.', 'error');
@@ -1674,7 +1697,7 @@
 			return array_values($limpias);
 		}
 
-		private function leerPkcs12ConVariantes($contenido, $clave, $tmpPath){
+		private function leerPkcs12ConVariantes($contenido, $clave){
 			$errores = [];
 			$requiereLegacy = false;
 			foreach($this->variantesClaveCertificado($clave) as $clavePrueba){
@@ -1698,32 +1721,15 @@
 				}
 			}
 
+			// Firma con cifrado antiguo (RC2): OpenSSL 3 no la lee. Ya no se
+			// convierte desde aquí (ver el aviso de Imunify360 más arriba);
+			// se convierte una vez en un computador y se carga la nueva.
 			if($requiereLegacy){
-				foreach($this->variantesClaveCertificado($clave) as $clavePrueba){
-					$convertido = $this->convertirP12Legacy($tmpPath, $clavePrueba);
-					if($convertido === null){
-						continue;
-					}
-					$this->limpiarErroresOpenSsl();
-					$certs = [];
-					if(openssl_pkcs12_read($convertido, $certs, $clavePrueba) && !empty($certs['cert']) && !empty($certs['pkey'])){
-						return [
-							'ok'=>true,
-							'certs'=>$certs,
-							'clave'=>$clavePrueba,
-							'contenido'=>$convertido,
-							'convertido'=>true
-						];
-					}
-					$error = $this->obtenerErroresOpenSsl();
-					if($error !== ''){
-						$errores[] = $error;
-					}
-				}
-
 				return [
 					'ok'=>false,
-					'mensaje'=>'El certificado usa cifrado legacy incompatible con OpenSSL 3.x y no pudo convertirse automaticamente. Detalle: '.($errores ? implode(' | ', array_unique($errores)) : 'sin detalle OpenSSL')
+					'mensaje'=>'La firma usa un cifrado antiguo que el servidor ya no puede leer. Conviértala una vez en su computador con OpenSSL: '
+						.'«openssl pkcs12 -legacy -in firma.p12 -nodes -out firma.pem» y luego «openssl pkcs12 -export -in firma.pem -out firma_nueva.p12» '
+						.'(use la misma clave). Cargue firma_nueva.p12 y borre firma.pem: contiene la llave privada.'
 				];
 			}
 
@@ -1731,113 +1737,6 @@
 				'ok'=>false,
 				'mensaje'=>'No fue posible leer el certificado con la clave ingresada. Detalle OpenSSL: '.($errores ? implode(' | ', array_unique($errores)) : 'sin informacion adicional')
 			];
-		}
-
-		private function convertirP12Legacy($p12Path, $clave){
-			if(!function_exists('exec')){
-				return null;
-			}
-
-			$openssl = null;
-			$apacheDir = null;
-			$apacheBase = 'C:/wamp64/bin/apache/';
-			if(is_dir($apacheBase)){
-				$entries = scandir($apacheBase) ?: [];
-				rsort($entries);
-				foreach($entries as $entry){
-					if(strncmp($entry, 'apache', 6) !== 0){ continue; }
-					$candidate = $apacheBase.$entry.'/bin/openssl.exe';
-					if(is_file($candidate)){
-						$openssl = $candidate;
-						$apacheDir = $apacheBase.$entry;
-						break;
-					}
-				}
-			}
-			if($openssl === null){
-				return null;
-			}
-
-			$modulesDir = null;
-			$moduleCandidates = [
-				$apacheDir.'/conf/lib/ossl-modules',
-				$apacheDir.'/bin/ossl-modules',
-				$apacheDir.'/lib/ossl-modules',
-				$apacheDir.'/ossl-modules',
-				dirname($openssl).'/ossl-modules'
-			];
-			$phpBase = 'C:/wamp64/bin/php/';
-			if(is_dir($phpBase)){
-				$phpEntries = scandir($phpBase) ?: [];
-				rsort($phpEntries);
-				foreach($phpEntries as $phpEntry){
-					if(strncmp($phpEntry, 'php', 3) !== 0){ continue; }
-					$moduleCandidates[] = $phpBase.$phpEntry.'/extras/ssl';
-					$moduleCandidates[] = $phpBase.$phpEntry.'/extras/openssl';
-				}
-			}
-			foreach($moduleCandidates as $dir){
-				if(is_file($dir.'/legacy.dll')){
-					$modulesDir = $dir;
-					break;
-				}
-			}
-
-			$prefix = rtrim(sys_get_temp_dir(), '/\\').DIRECTORY_SEPARATOR.'sendero_cert_'.uniqid('', true);
-			$tmpPem = $prefix.'.pem';
-			$tmpP12 = $prefix.'_new.p12';
-			$tmpPassIn = $prefix.'_in.pass';
-			$tmpPassOut = $prefix.'_out.pass';
-			file_put_contents($tmpPassIn, (string)$clave);
-			file_put_contents($tmpPassOut, (string)$clave);
-
-			$prevModules = getenv('OPENSSL_MODULES');
-			if($modulesDir !== null){
-				putenv('OPENSSL_MODULES='.str_replace('/', '\\', $modulesDir));
-			}
-
-			try{
-				$providerArg = $modulesDir
-					? sprintf(' -provider-path "%s" -provider legacy -provider default', str_replace('/', '\\', $modulesDir))
-					: '';
-				$cmd1 = sprintf(
-					'"%s" pkcs12 -legacy%s -in "%s" -out "%s" -passin file:"%s" -nodes 2>&1',
-					str_replace('/', '\\', $openssl),
-					$providerArg,
-					str_replace('/', '\\', $p12Path),
-					str_replace('/', '\\', $tmpPem),
-					str_replace('/', '\\', $tmpPassIn)
-				);
-				$out1 = []; $ret1 = -1;
-				exec($cmd1, $out1, $ret1);
-				if($ret1 !== 0 || !is_file($tmpPem) || filesize($tmpPem) < 10){
-					return null;
-				}
-
-				$cmd2 = sprintf(
-					'"%s" pkcs12 -export -in "%s" -out "%s" -passin file:"%s" -passout file:"%s" 2>&1',
-					str_replace('/', '\\', $openssl),
-					str_replace('/', '\\', $tmpPem),
-					str_replace('/', '\\', $tmpP12),
-					str_replace('/', '\\', $tmpPassIn),
-					str_replace('/', '\\', $tmpPassOut)
-				);
-				$out2 = []; $ret2 = -1;
-				exec($cmd2, $out2, $ret2);
-				if($ret2 !== 0 || !is_file($tmpP12) || filesize($tmpP12) < 10){
-					return null;
-				}
-
-				return file_get_contents($tmpP12) ?: null;
-			}finally{
-				if($modulesDir !== null){
-					$prevModules !== false ? putenv('OPENSSL_MODULES='.$prevModules) : putenv('OPENSSL_MODULES=');
-				}
-				@unlink($tmpPem);
-				@unlink($tmpP12);
-				@unlink($tmpPassIn);
-				@unlink($tmpPassOut);
-			}
 		}
 
 		private function facturaElectronicaInstalada(){
