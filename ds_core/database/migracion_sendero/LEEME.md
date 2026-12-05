@@ -145,6 +145,43 @@ columnas, índices, claves y `CHECK` idénticos a esa base. Si una clave falla
 por un dato huérfano, se detiene ahí sin perder lo hecho: corregir el dato y
 volver a ejecutar.
 
+### Copia de producción en la PC para pruebas
+
+Una copia de producción restaurada en WAMP, por ejemplo en
+`digitech_migra_senderocampeones`, necesita dos ajustes además de la
+reparación de arriba:
+
+- **Las vistas llegan a nombre de `digitech`@`localhost`**, el usuario del
+  hosting, que en la PC no existe. `insights_v_asistencia_dia` corre con los
+  permisos de su dueño, así que todo lo que la usa falla con `1449 The user
+  specified as a definer does not exist`. El 2026-12-05 eso tumbaba 13
+  pantallas (perfil de Alumno, Pagos, Asistencia, Cobranza…) y parecía un
+  error del código que se quería probar.
+- **La facturación electrónica llega en Producción**: una factura de prueba
+  iría al SRI real con la numeración real.
+
+En la PC, con la copia recién restaurada:
+
+1. `reparar_restauracion_phpmyadmin.sql`: los `CHECK`, las claves y el motor
+   InnoDB.
+2. `preparar_copia_local.sql`: recrea las vistas a nombre del usuario actual,
+   con el mismo SQL y la misma seguridad, y pone el SRI en Pruebas. Termina
+   con una fila de estado que debe decir **LISTA PARA PRUEBAS**. Si dice que
+   falta reparar, hay que correr el paso 1 y repetir este.
+
+Los dos se pueden repetir y no tocan datos; `preparar_copia_local.sql` sólo
+cambia el ambiente del SRI. **Nunca en producción:** `preparar_copia_local.sql`
+se detiene si el servidor MySQL no es de Windows (el hosting es Linux).
+Probados el 2026-12-05 sobre la copia de ese día: la base preparada por los
+scripts quedó igual, tabla por tabla, a la preparada a mano, y las 46
+pantallas principales cargan sin errores.
+
+Los correos no necesitan ajuste: en WAMP `mail()` apunta a `localhost:25`,
+donde no hay servidor, y la copia trae el SMTP propio desactivado. La firma
+queda `SIN_CLAVE` mientras la PC no tenga el `.cryptokey.php` de producción
+(ver «Archivos fuera de la base»). La copia tiene datos reales de alumnos
+menores y representantes: no debe salir de la PC (LOPDP).
+
 ### Migraciones posteriores en una base ya migrada
 
 `aplicar_migracion.sh` sólo trabaja sobre v1 sin migrar. Las migraciones
